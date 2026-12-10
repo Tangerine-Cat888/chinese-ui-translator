@@ -23,11 +23,12 @@ export function serviceUrl(id:ServiceId,p:ServiceProfile,models=false){
  return url.href;
 }
 export function validateProfile(id:ServiceId,p:ServiceProfile,models=false){serviceUrl(id,p,models);if(id!=='custom'&&id!=='deeplx'&&!p.apiKey.trim())throw new Error('请填写 API Key');if(services[id].kind==='ai'&&!models&&!p.model.trim())throw new Error('请选择或填写模型');}
-async function jsonRequest(url:string,headers:Record<string,string>,body:object|undefined,signal:AbortSignal):Promise<unknown>{
+const translationRequestTimeoutMs=60_000;
+async function jsonRequest(url:string,headers:Record<string,string>,body:object|undefined,signal:AbortSignal,timeoutMs=30_000):Promise<unknown>{
  if(signal.aborted)throw abortError();
  return await new Promise((resolve,reject)=>{
   let done=false;const finish=(error?:Error,value?:unknown)=>{if(done)return;done=true;cancelTimer();signal.removeEventListener('abort',cancel);if(error)reject(error);else resolve(value);};
-  const cancel=()=>finish(abortError());const cancelTimer=defaultClock.set(()=>finish(new Error('请求超时，请稍后重试')),30000);signal.addEventListener('abort',cancel,{once:true});
+  const cancel=()=>finish(abortError());const cancelTimer=defaultClock.set(()=>finish(new Error(`请求超时（${timeoutMs/1000} 秒），请稍后重试`)),timeoutMs);signal.addEventListener('abort',cancel,{once:true});
   try{Promise.resolve(requestUrl({url,method:body?'POST':'GET',headers,contentType:'application/json',...(body?{body:JSON.stringify(body)}:{}),throw:false})).then(result=>{
    if(result.status>=400){const text=result.status===401||result.status===403?'密钥无效或无访问权限':result.status===429?'请求过于频繁，请稍后重试':result.status===456?'翻译服务额度已用完':`服务返回 HTTP ${result.status}`;finish(Object.assign(new Error(text),{status:result.status}));}
    else{try{finish(undefined,result.json);}catch{finish(new Error('服务返回的内容不是 JSON'));}}
@@ -39,7 +40,7 @@ export function serviceTransport(id:ServiceId,profile:ServiceProfile):Transport{
  const p={...profile};
  return async(body,signal)=>{
   validateProfile(id,p);const url=serviceUrl(id,p);
-  if(services[id].kind==='ai')return jsonRequest(url,bearer(p),body,signal);
+  if(services[id].kind==='ai')return jsonRequest(url,bearer(p),body,signal,translationRequestTimeoutMs);
   const request=body as {messages:{role:string;content:string}[]};const items=JSON.parse(request.messages.find(m=>m.role==='user')!.content) as {id:string;text:string}[];
   const result:Record<string,string>={};
   if(id==='deepl'){

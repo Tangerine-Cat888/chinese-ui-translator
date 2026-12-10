@@ -232,10 +232,14 @@ export default class TranslationManager extends Plugin {
    for(const entry of this.observedContexts.get(id+'@'+manifest.version)?.values()||[]){const text=normalize(entry.text),set=roles.get(text)||new Set<string>();set.add(entry.role);roles.set(text,set);}
    const candidates=new Set(labels);
    const resumed=(checkpoint?.items||[]).filter(item=>candidates.has(item.text));
+   let recovered=0;
    for(const item of resumed){
     if(item.role){const set=roles.get(item.text)||new Set<string>();set.add(item.role);roles.set(item.text,set);}
     if(item.value===undefined)continue;
-    if(item.role){contexts[item.role]||={};if(!Object.hasOwn(contexts[item.role],item.text))contexts[item.role][item.text]=item.value;}
+    if(item.role){
+     contexts[item.role]||={};
+     if(!Object.hasOwn(contexts[item.role],item.text)){contexts[item.role][item.text]=item.value;recovered++;}
+    }else if(!Object.hasOwn(strings,item.text)){recovered++;}
     if(!Object.hasOwn(strings,item.text))strings[item.text]=item.value;
    }
    const missing:ProgressItem[]=labels.flatMap(text=>{
@@ -248,14 +252,22 @@ export default class TranslationManager extends Plugin {
    const progress={sourceHash:hash,configHash,items:[...resumed.filter(item=>item.value!==undefined),...missing]};
    if(missing.length)await progressStore.save(progress);
    engine=new Engine(config,this.transport(),this.clock);
-   report(`正在汉化：已完成 0/${missing.length} 条，本次仅处理剩余词条`);
+   const progressText=(completed:number)=>`正在汉化：已恢复 ${recovered} 条，本轮已完成 ${completed}/${missing.length} 条`;
+   report(progressText(0));
    for(let i=0;i<missing.length;i+=12){
     if(abort.signal.aborted)throw new Error('已取消翻译，已保存进度可在下次继续');
     const batch=missing.slice(i,i+12);const values=await Promise.allSettled(batch.map(({text,role})=>engine!.translate({scope:'ui',text,context:`Plugin interface: ${id}; UI role: ${role||'unspecified'}; keep product names unchanged; preserve numeric placeholder tokens exactly`},abort.signal)));
     batch.forEach((item,j)=>{const result=values[j];if(result.status==='fulfilled'){item.value=result.value;const {text,role}=item;if(role){contexts[role]||={};contexts[role][text]=result.value;}if(!Object.hasOwn(strings,text))strings[text]=result.value;}});
     await progressStore.save(progress);
-    report(`正在汉化：已完成 ${missing.filter(item=>item.value!==undefined).length}/${missing.length} 条`);
-    const failure=values.find(result=>result.status==='rejected');if(failure?.status==='rejected')throw failure.reason;
+    const completed=missing.filter(item=>item.value!==undefined).length;
+    report(progressText(completed));
+    const failure=values.find(result=>result.status==='rejected');
+    if(failure?.status==='rejected'){
+     if(abort.signal.aborted)throw new Error('已取消翻译，已保存进度可在下次继续');
+     if(!recovered&&!completed)throw failure.reason;
+     const reason=failure.reason instanceof Error?failure.reason.message:String(failure.reason);
+     throw new Error(`${reason}。已暂存 ${recovered+completed} 条供下次续译，当前词典未更新`,{cause:failure.reason});
+    }
    }
    if(abort.signal.aborted||this.stopped)throw new Error('已取消翻译，已保存进度可在下次继续');
    const currentSource=await this.app.vault.adapter.read(path);if(sha256Hex(currentSource)!==hash)throw new Error('插件代码在汉化期间发生变化，请重新汉化');

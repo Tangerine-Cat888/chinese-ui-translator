@@ -3,9 +3,10 @@ vi.mock('obsidian',()=>({requestUrl:vi.fn()}));
 import {requestUrl} from 'obsidian';
 import {defaultProfile,serviceTransport,serviceUrl,listServiceModels} from '../src/services';
 import {loadPreferences,profileFor} from '../src/preferences';
+import {Engine} from '../src/core';
 const keys=new Map<string,string>();
 const keychain={getSecret:(id:string)=>keys.get(id)??null,setSecret:(id:string,value:string)=>{keys.set(id,value);}};
-beforeEach(()=>vi.mocked(requestUrl).mockReset());
+beforeEach(()=>{vi.mocked(requestUrl).mockReset();});
 test.each([null, [], {translations:[null, {text:'ok'}]}, {translations:[{text:4},{text:'ok'}]}])('rejects malformed DeepL responses without leaking raw data: %j',async json=>{
  vi.mocked(requestUrl).mockResolvedValue({status:200,json} as any);
  await expect(serviceTransport('deepl',{...defaultProfile('deepl'),apiKey:'FAKE'})(request,new AbortController().signal)).rejects.toThrow('翻译服务');
@@ -52,4 +53,39 @@ test('model listing deduplicates IDs and HTTP failures do not echo credentials',
  expect(await listServiceModels('deepseek',{...defaultProfile('deepseek'),apiKey:'SECRET'},new AbortController().signal)).toEqual(['a','b']);
  vi.mocked(requestUrl).mockResolvedValueOnce({status:401,json:{error:{message:'SECRET'}}}as any);
  await expect(listServiceModels('deepseek',{...defaultProfile('deepseek'),apiKey:'SECRET'},new AbortController().signal)).rejects.toThrow('密钥无效');
+});
+
+
+test('a 50-second AI response survives both request and batch deadlines',async()=>{
+ vi.useFakeTimers();
+ const profile={...defaultProfile('custom'),baseUrl:'https://example.invalid',model:'test'};
+ const engine=new Engine({endpoint:profile.baseUrl,model:profile.model,language:'简体中文',apiKey:'',online:true,glossary:{}},serviceTransport('custom',profile));
+ try{
+  vi.mocked(requestUrl).mockImplementation(()=>new Promise(resolve=>window.setTimeout(()=>resolve({
+   status:200,json:{choices:[{message:{content:JSON.stringify({'0':'夹具标签'})}}]}
+  } as Awaited<ReturnType<typeof requestUrl>>),50_000)) as ReturnType<typeof requestUrl>);
+  const result=engine.translate({scope:'ui',text:'Fixture only label',context:'test'},new AbortController().signal);
+  await vi.advanceTimersByTimeAsync(50_100);
+  await expect(result).resolves.toBe('夹具标签');
+  expect(requestUrl).toHaveBeenCalledTimes(1);
+ }finally{engine.dispose();vi.useRealTimers();}
+});
+
+test('the 60-second AI timeout does not automatically resend or use a late result',async()=>{
+ vi.useFakeTimers();
+ const profile={...defaultProfile('custom'),baseUrl:'https://example.invalid',model:'test'};
+ const engine=new Engine({endpoint:profile.baseUrl,model:profile.model,language:'简体中文',apiKey:'',online:true,glossary:{}},serviceTransport('custom',profile));
+ const item={scope:'ui' as const,text:'Fixture only label',context:'test'};
+ const reply=(value:string)=>({status:200,json:{choices:[{message:{content:JSON.stringify({'0':value})}}]}} as Awaited<ReturnType<typeof requestUrl>>);
+ try{
+  vi.mocked(requestUrl).mockImplementationOnce(()=>new Promise(resolve=>window.setTimeout(()=>resolve(reply('过期结果')),65_000)) as ReturnType<typeof requestUrl>).mockResolvedValueOnce(reply('新结果'));
+  const failure=engine.translate(item,new AbortController().signal).catch((error:Error)=>error.message);
+  await vi.advanceTimersByTimeAsync(66_000);
+  expect(await failure).toContain('请求超时（60 秒）');
+  expect(requestUrl).toHaveBeenCalledTimes(1);
+  const retry=engine.translate(item,new AbortController().signal);
+  await vi.advanceTimersByTimeAsync(100);
+  await expect(retry).resolves.toBe('新结果');
+  expect(requestUrl).toHaveBeenCalledTimes(2);
+ }finally{engine.dispose();vi.useRealTimers();}
 });

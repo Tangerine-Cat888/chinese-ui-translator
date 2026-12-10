@@ -87,14 +87,16 @@ test('checkpoints resume after cancellation, reload, source changes and partial 
  let p=new Manager(app,{id:'chinese-ui-translator'}as any);
  try{
   await p.onload();await p.saveService('custom',{baseUrl:'https://example.invalid',model:'test',apiKey:'',plan:'free'});
-  await expect(p.translatePlugin('fixture',s=>{if(s==='正在汉化：已完成 12/25 条')p.cancel();})).rejects.toThrow('已取消');
+  await expect(p.translatePlugin('fixture',s=>{if(s==='正在汉化：已恢复 0 条，本轮已完成 12/25 条')p.cancel();})).rejects.toThrow('已取消');
   expect(sent).toEqual(labels.slice(0,12));expect(p.catalog.get('fixture','简体中文')).toBeUndefined();
   p.onunload();p=new Manager(app,{id:'chinese-ui-translator'}as any);await p.onload();
   labels=[...labels.slice(1),'Resume feature 25'];app.plugins.manifests.fixture.version='2';sent.length=0;fail=true;
-  await expect(p.translatePlugin('fixture')).rejects.toThrow('格式无效');
+  await expect(p.translatePlugin('fixture')).rejects.toThrow('已暂存 22 条供下次续译，当前词典未更新');
   expect(sent).toEqual(labels.slice(11,23));expect(p.catalog.get('fixture','简体中文')).toBeUndefined();
   p.onunload();p=new Manager(app,{id:'chinese-ui-translator'}as any);await p.onload();sent.length=0;fail=false;
-  expect(await p.translatePlugin('fixture')).toEqual({total:25,translated:3});
+  const progress:string[]=[];
+  expect(await p.translatePlugin('fixture',s=>progress.push(s))).toEqual({total:25,translated:3});
+  expect(progress).toContain('正在汉化：已恢复 22 条，本轮已完成 0/3 条');
   expect(sent).toEqual(['Resume feature 12','Resume feature 24','Resume feature 25']);
   expect(Object.keys(p.catalog.get('fixture','简体中文')!.strings).sort()).toEqual([...labels].sort());
   expect(vi.mocked(confirmLargeTranslation).mock.calls.map(call=>call[1])).toEqual([25,14,3]);
